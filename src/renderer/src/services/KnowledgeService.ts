@@ -35,6 +35,14 @@ const logger = loggerService.withContext('RendererKnowledgeService')
 
 export const getKnowledgeBaseParams = (base: KnowledgeBase): KnowledgeBaseParams => {
   const rerankProvider = getProviderByModel(base.rerankModel)
+  // Handle case where base.model might be undefined
+  if (!base.model) {
+    logger.warn('getKnowledgeBaseParams called with undefined model', {
+      baseId: base.id,
+      baseName: base.name
+    })
+    throw new Error(`Knowledge base "${base.name}" (${base.id}) has no model configured`)
+  }
   const aiProvider = new ModernAiProvider(base.model)
   const rerankAiProvider = new AiProvider(rerankProvider)
 

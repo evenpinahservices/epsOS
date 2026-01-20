@@ -133,7 +133,13 @@ export class CallBackServer {
         resolve(server)
       })
 
-      server.on('error', (error) => {
+      server.on('error', (error: any) => {
+        // If port is in use, try alternative ports automatically
+        if (error.code === 'EADDRINUSE') {
+          logger.warn(`Port ${port} is in use, trying alternative ports...`)
+          this.tryAlternativePorts(port, path, resolve, reject)
+          return
+        }
         reject(error)
       })
     })
@@ -154,5 +160,63 @@ export class CallBackServer {
         resolve(code)
       })
     })
+  }
+
+  private tryAlternativePorts(
+    originalPort: number,
+    path: string,
+    resolve: (server: http.Server) => void,
+    reject: (error: Error) => void
+  ): void {
+    const alternativePorts = [12347, 12348, 12349, 12350, 8001, 8002]
+    let attemptIndex = 0
+
+    const tryNextPort = () => {
+      if (attemptIndex >= alternativePorts.length) {
+        reject(new Error(`All alternative ports exhausted. Original port ${originalPort} and alternatives ${alternativePorts.join(', ')} are all in use.`))
+        return
+      }
+
+      const altPort = alternativePorts[attemptIndex++]
+      const altServer = http.createServer((req, res) => {
+        if (req.url?.startsWith(path)) {
+          try {
+            const url = new URL(req.url, `http://127.0.0.1:${altPort}`)
+            const code = url.searchParams.get('code')
+            if (code) {
+              this.events.emit('auth-code-received', code)
+              const title = getTranslation('settings.mcp.oauth.callback.title')
+              const message = getTranslation('settings.mcp.oauth.callback.message')
+              res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+              res.end(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${title}</title></head><body><h1>${title}</h1><p>${message}</p></body></html>`)
+            } else {
+              res.writeHead(400, { 'Content-Type': 'text/plain' })
+              res.end('Missing authorization code')
+            }
+          } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'text/plain' })
+            res.end('Internal server error')
+          }
+        } else {
+          res.writeHead(404, { 'Content-Type': 'text/plain' })
+          res.end('Not found')
+        }
+      })
+
+      altServer.listen(altPort, '127.0.0.1', () => {
+        logger.info(`OAuth callback server listening on alternative port 127.0.0.1:${altPort}`)
+        resolve(altServer)
+      })
+
+      altServer.on('error', (altError: any) => {
+        if (altError.code === 'EADDRINUSE') {
+          tryNextPort()
+        } else {
+          reject(altError)
+        }
+      })
+    }
+
+    tryNextPort()
   }
 }

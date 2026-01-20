@@ -103,7 +103,7 @@ export async function fetchAllActiveServerTools(): Promise<MCPTool[]> {
   }
 }
 
-export async function fetchMcpTools(assistant: Assistant) {
+export async function fetchMcpTools(assistant: Assistant, userMessage?: string) {
   let mcpTools: MCPTool[] = []
   const enabledMCPs = getMcpServersForAssistant(assistant)
 
@@ -127,6 +127,62 @@ export async function fetchMcpTools(assistant: Assistant) {
       logger.error('Error fetching MCP tools:', toolError as Error)
     }
   }
+
+  // Apply tool filtering if user message is provided
+  if (userMessage && mcpTools.length > 0) {
+    logger.info('Starting tool filtering', {
+      userMessage: userMessage.substring(0, 100),
+      totalTools: mcpTools.length
+    })
+    try {
+      const { classifyToolIntent } = await import('@renderer/utils/toolIntentClassifier')
+      const allToolsCount = mcpTools.length
+      const relevantToolIds = await classifyToolIntent(userMessage, mcpTools)
+      
+      logger.info('Tool classification completed', {
+        relevantToolIds: relevantToolIds.length,
+        toolIds: relevantToolIds.slice(0, 10) // First 10 IDs
+      })
+      
+      // Safety check: if Flash model returns too many tools (more than 80% of total), 
+      // it likely misunderstood and returned all tools - treat as failure
+      const maxReasonableTools = Math.max(10, Math.floor(allToolsCount * 0.8))
+      
+      if (relevantToolIds.length > 0 && relevantToolIds.length <= maxReasonableTools) {
+        // Filter tools to only those identified by Flash model
+        const toolIdSet = new Set(relevantToolIds)
+        mcpTools = mcpTools.filter((tool) => toolIdSet.has(tool.id))
+        logger.info(`Tool filtering: ${mcpTools.length} tools selected from ${allToolsCount} total`, {
+          selectedTools: mcpTools.map((t) => t.name),
+          maxReasonable: maxReasonableTools
+        })
+      } else if (relevantToolIds.length > maxReasonableTools) {
+        // Flash model returned too many tools - likely returned all tools by mistake
+        logger.warn(`Tool filtering: Flash model returned ${relevantToolIds.length} tools (more than ${maxReasonableTools} max), treating as failure`, {
+          returnedCount: relevantToolIds.length,
+          totalTools: allToolsCount,
+          maxReasonable: maxReasonableTools
+        })
+        return []
+      } else {
+        // Flash model returned empty array - return no tools
+        logger.info('Tool filtering: No relevant tools identified, returning empty array')
+        return []
+      }
+    } catch (error) {
+      logger.error('Tool filtering failed, returning empty array', error as Error, {
+        errorMessage: error instanceof Error ? error.message : String(error),
+        errorStack: error instanceof Error ? error.stack : undefined
+      })
+      return []
+    }
+  } else {
+    logger.info('Tool filtering skipped', {
+      hasUserMessage: !!userMessage,
+      hasTools: mcpTools.length > 0
+    })
+  }
+
   return mcpTools
 }
 
@@ -217,16 +273,49 @@ export async function fetchChatCompletion({
   const mcpTools: MCPTool[] = []
   onChunkReceived({ type: ChunkType.LLM_RESPONSE_CREATED })
 
-  if (isPromptToolUse(assistant) || isSupportedToolUse(assistant)) {
-    mcpTools.push(...(await fetchMcpTools(assistant)))
-  }
+  // Extract user message for tool filtering
+  let userMessage: string | undefined
   if (prompt) {
+    userMessage = prompt
     messages = [
       {
         role: 'user',
         content: prompt
       }
     ]
+  } else if (messages && messages.length > 0) {
+    // Get the last user message
+    const lastUserMessage = [...messages].reverse().find((msg) => msg.role === 'user')
+    if (lastUserMessage) {
+      if (typeof lastUserMessage.content === 'string') {
+        userMessage = lastUserMessage.content
+      } else if (Array.isArray(lastUserMessage.content)) {
+        // Handle content array (e.g., text blocks)
+        const textContent = lastUserMessage.content
+          .filter((block: any) => block.type === 'text')
+          .map((block: any) => block.text)
+          .join(' ')
+        if (textContent) {
+          userMessage = textContent
+        }
+      }
+    }
+  }
+
+  logger.info('Tool filtering debug', {
+    hasUserMessage: !!userMessage,
+    userMessage: userMessage?.substring(0, 100), // Log first 100 chars
+    messageCount: messages?.length || 0,
+    hasPrompt: !!prompt
+  })
+
+  if (isPromptToolUse(assistant) || isSupportedToolUse(assistant)) {
+    const fetchedTools = await fetchMcpTools(assistant, userMessage)
+    logger.info('Fetched MCP tools', {
+      toolCount: fetchedTools.length,
+      toolNames: fetchedTools.map((t) => t.name).slice(0, 10) // First 10 tool names
+    })
+    mcpTools.push(...fetchedTools)
   }
 
   // 使用 transformParameters 模块构建参数
@@ -559,7 +648,7 @@ export function hasApiKey(provider: Provider) {
  * Get rotated API key for providers that support multiple keys
  * Returns empty string for providers that don't require API keys
  */
-function getRotatedApiKey(provider: Provider): string {
+export function getRotatedApiKey(provider: Provider): string {
   // Handle providers that don't require API keys
   if (!provider.apiKey || provider.apiKey.trim() === '') {
     return ''

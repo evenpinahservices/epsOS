@@ -11,7 +11,7 @@
   },
   "scripts": {
     "start": "electron-vite preview",
-    "dev": "dotenv electron-vite dev",
+    "dev": "node node_modules/electron-vite/dist/cli.js dev",
     "dev:watch": "dotenv electron-vite dev -- -w",
     "debug": "electron-vite -- --inspect --sourcemap --remote-debugging-port=9222",
     "build": "npm run typecheck && electron-vite build",

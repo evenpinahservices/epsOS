@@ -304,7 +304,8 @@ class McpService {
           serverUrlHash: crypto
             .createHash('md5')
             .update(server.baseUrl || '')
-            .digest('hex')
+            .digest('hex'),
+          callbackPort: 12347 // Use different port to avoid conflict with port 8000
         })
 
         const initTransport = async (): Promise<
